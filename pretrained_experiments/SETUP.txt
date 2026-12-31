@@ -1,0 +1,74 @@
+LOCAL INDICWAV2VEC SPASHTA EXPERIMENTS (CPU)
+
+The selected pretrained run is indicwav2vec_weighted_control_seed42, with
+the epoch 3 best_model checkpoint. The original WavLM and Indic training
+experiments are archived under research_archive/pretrained_training/.
+The manifest and dataset audit in this folder preserve the training split.
+
+Checkpoint weights currently live on Drive. Training is not needed again.
+1. Connect a Colab CPU kernel and mount Drive (the GPU limit does not prevent
+   downloading files via the Drive website). Paste/run export_from_colab.py
+   in one notebook cell. This verifies the saved model and exports the best
+   model + protocol/results, excluding the large optimizer resume checkpoint.
+2. From MyDrive/SPASHTA/exports download:
+   indicwav2vec_weighted_control_seed42.zip
+   indicwav2vec_weighted_control_seed42.sha256
+   Place both in D:\Sparsha\downloads (create it if necessary).
+   Alternatively download the complete run folder directly to models/,
+   preserving its best_model subfolder and JSON metadata.
+3. In a local PowerShell terminal, from D:\Sparsha:
+   .\venv\Scripts\python.exe -m pip install -r pretrained_experiments/requirements.txt
+   .\venv\Scripts\python.exe pretrained_experiments/import_checkpoint.py downloads/indicwav2vec_weighted_control_seed42.zip
+4. Verify CPU loading and saved data/model hashes:
+   .\venv\Scripts\python.exe pretrained_experiments/run.py --experiment preflight
+5. First time a small SPASHTA run (2 recordings) in its own output directory:
+   .\venv\Scripts\python.exe -u pretrained_experiments/run.py --experiment comparison --method spashta --samples 2 --output results/indic_cpu_smoke
+6. Evaluate the complete validation split (400 recordings):
+   .\venv\Scripts\python.exe -u pretrained_experiments/run.py --experiment classification
+7. Threshold sweep, validation only (16 balanced recordings):
+   .\venv\Scripts\python.exe -u pretrained_experiments/run.py --experiment threshold --samples 16
+8. SPASHTA / temporal LIME / KernelSHAP gain, drop, runtime, memory:
+   .\venv\Scripts\python.exe -u pretrained_experiments/run.py --experiment comparison --method all --samples 16
+9. Robustness of all three (can be very slow on CPU):
+   .\venv\Scripts\python.exe -u pretrained_experiments/run.py --experiment robustness --method all --samples 16 --repeats 3
+   Use --method spashta to run just SPASHTA initially.
+10. After choosing settings using validation, test classification:
+   .\venv\Scripts\python.exe -u pretrained_experiments/run.py --experiment classification --split test
+
+--experiment all runs classification, threshold, comparison and robustness.
+It is intentionally not the recommended first CPU command. Run the smoke
+experiment first to measure actual time. --threads 4 is the default.
+Do not change counts/settings and reuse an output directory: use --output
+with a new directory. Identical runs skip completed JSONL records and reuse
+clean attribution caches. Each method runs in a separate process for RSS.
+XAI samples are drawn round-robin from eight classes; 16 = two per class.
+All classification recordings are used regardless of --samples.
+
+Outputs: results/indicwav2vec_cpu/<split>/<experiment>/<method if relevant>/
+protocol.json: model, data, source hashes and complete experimental rules.
+records.jsonl: progress saved after each recording/perturbation (resume).
+per_recording.csv and summary.json: means, SD and valid recording counts.
+summary.png / confusion_matrix.png: graphs. Threshold also exports retained
+and deleted FLOAT WAVs at tau=.6. No publication paper or original results
+are changed. A model adapted for SER is being evaluated; no fine-tuning runs.
+
+BACKBONE ADAPTATION AND INTERPRETATION
+Original SPASHTA masks engineered acoustic feature frames. This adapter
+masks the raw waveform entering the pretrained encoder, using the same
+.5-second window / .1-second stride and confidence-drop principle. This is
+explicitly a new backbone adaptation, not a byte-identical old experiment.
+Full original waveform duration and saved normalization are preserved;
+there is no historical ten-second pad/truncate or new peak normalization.
+Threshold reconstruction retains the original equal-step mapping, fallback
+and smoothing; comparison uses identical disjoint top-20%-bin evaluation
+masks for all three explainers. Explainability gain/drop are probability
+differences, not independent causal evidence.
+Robustness now uses signed temporal KernelSHAP for SHAP, not the old
+GradientSHAP feature-to-time heuristic; no direct old/new ranking claim.
+Calls are recorded because sliding-window SPASHTA and sampled surrogate
+budgets are not inherently equal. Silence/zero-occlusion and waveform
+normalization can affect attribution. Model inference is CPU FP32, batch 1;
+runtime/memory are hardware-specific and cannot be compared directly with
+the old architecture results. RSS includes the resident model.
+Validation/test each contain one previously examined male speaker. These
+are exploratory experiments; broader claims need speaker cross-validation.

@@ -19,6 +19,8 @@ Thumbs.db
 *.pt
 *.pkl
 *.zip
+models/
+downloads/
 
 # Local PDF Reports & Generators (Kept on local disk only)
 *.pdf

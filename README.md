@@ -108,6 +108,27 @@ python validate_spashta_models.py
 python spashta_threshold_analysis.py
 ```
 
+The threshold analysis holds the SPASHTA perturbation window at 0.5 seconds
+and the stride at 0.1 seconds. It computes one attribution map per recording
+and reuses it for threshold ratios 0.2, 0.4, 0.5, 0.6, and 0.8. It preserves
+the existing SE-ResNet checkpoint, 16-recording sample, reconstruction, and
+gain/drop definitions. Retention is the percentage of selected temporal bins
+before smoothing, including padded silence; it is not voiced-speech duration.
+
+Aggregate and per-recording results, fixed attribution maps, and run metadata
+are saved under `results/threshold_*`. Generate the standalone PDF report
+after the analysis completes (requires `reportlab`):
+
+```bash
+python generate_threshold_report.py
+```
+
+The report is written to `output/pdf/SPASHTA_Threshold_Report.pdf`. Attribution
+runtime is shared across thresholds because the map is reused. This small
+full-dataset sample is a controlled threshold diagnostic, not a held-out
+speaker-independent evaluation. The CODS submission and historical combined
+report are not rewritten by either command.
+
 ---
 
 ## License

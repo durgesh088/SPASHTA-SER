@@ -1,0 +1,147 @@
+{
+  "labels": [
+    "anger",
+    "disgust",
+    "fear",
+    "happy",
+    "neutral",
+    "sad",
+    "sarcastic",
+    "surprise"
+  ],
+  "source_root": "Hindi dataset correct format/my Dataset",
+  "original_files": 3200,
+  "retained_files": 3199,
+  "duplicates_removed": [
+    {
+      "removed": "Hindi dataset correct format/my Dataset/2/session5/neutral/2.5.neutral-03.wav",
+      "kept": "Hindi dataset correct format/my Dataset/2/session2/neutral/2.2.neutral-03.wav",
+      "sha256": "ae68fce91009403f68996971c55db58fd7d3d17c3903c5697bd3960661cef5cc"
+    }
+  ],
+  "anomalies": [
+    {
+      "source": "Hindi dataset correct format/my Dataset/2/session3/happy/2.3.happpy-04.wav",
+      "folder_session": "3",
+      "filename_session": "3",
+      "folder_label": "happy",
+      "filename_label": "happpy"
+    },
+    {
+      "source": "Hindi dataset correct format/my Dataset/2/session5/disgust/2.5.dusgust-09.wav",
+      "folder_session": "5",
+      "filename_session": "5",
+      "folder_label": "disgust",
+      "filename_label": "dusgust"
+    },
+    {
+      "source": "Hindi dataset correct format/my Dataset/4/session4/happy/4.5.happy-08.wav",
+      "folder_session": "4",
+      "filename_session": "5",
+      "folder_label": "happy",
+      "filename_label": "happy"
+    }
+  ],
+  "anomaly_policy": "Use folder labels/session; retain original filenames and filename_session; source files unchanged.",
+  "flattened_byte_identical_count": 3200,
+  "split_counts": {
+    "train": 2399,
+    "validation": 400,
+    "test": 400
+  },
+  "split_class_counts": {
+    "train": {
+      "anger": 300,
+      "disgust": 300,
+      "fear": 300,
+      "happy": 300,
+      "neutral": 299,
+      "sad": 300,
+      "sarcastic": 300,
+      "surprise": 300
+    },
+    "validation": {
+      "anger": 50,
+      "disgust": 50,
+      "fear": 50,
+      "happy": 50,
+      "neutral": 50,
+      "sad": 50,
+      "sarcastic": 50,
+      "surprise": 50
+    },
+    "test": {
+      "anger": 50,
+      "disgust": 50,
+      "fear": 50,
+      "happy": 50,
+      "neutral": 50,
+      "sad": 50,
+      "sarcastic": 50,
+      "surprise": 50
+    }
+  },
+  "speaker_assignment": {
+    "train": [
+      "1",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6"
+    ],
+    "validation": [
+      "7"
+    ],
+    "test": [
+      "8"
+    ]
+  },
+  "speaker_ids_verified": true,
+  "verification_basis": {
+    "kaggle_url": "https://www.kaggle.com/datasets/vishlb/speech-emotion-recognition-hindi",
+    "verification": "Local supplied documentation and directory structure; remote archive/version not downloaded or independently verified.",
+    "speaker_mapping": "Document explicitly identifies 1.1.anger-01 as actor 1/session 1 and 1.2.anger-01 as actor 1/session 2.",
+    "documentation_hashes": {
+      "dataset sentences and details.docx": "4ab4b057779cc3895baf58cdb90c9e3e7258ac6d6cb749679a16d1717c7df786",
+      "DATASET DETAILS ABVV.xlsx": "b19557c23e6e96ef38a72cb363fc6958983220684490334e84cc55602338bc08"
+    },
+    "actors": [
+      {
+        "speaker": "1",
+        "gender": "F"
+      },
+      {
+        "speaker": "2",
+        "gender": "F"
+      },
+      {
+        "speaker": "3",
+        "gender": "F"
+      },
+      {
+        "speaker": "4",
+        "gender": "F"
+      },
+      {
+        "speaker": "5",
+        "gender": "M"
+      },
+      {
+        "speaker": "6",
+        "gender": "M"
+      },
+      {
+        "speaker": "7",
+        "gender": "M"
+      },
+      {
+        "speaker": "8",
+        "gender": "M"
+      }
+    ],
+    "sessions_note": "Instructions request ten sessions, but the supplied recordings contain five per actor.",
+    "licence": "Not independently verified from Kaggle."
+  },
+  "caveat": "Single validation/test speakers are both male; use rotated held-out speakers including female speakers before publication."
+}

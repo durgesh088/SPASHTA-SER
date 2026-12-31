@@ -2,6 +2,11 @@ import os
 import time
 import csv
 import random
+import json
+import hashlib
+from pathlib import Path
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import numpy as np
 import matplotlib.pyplot as plt
 import torch
@@ -92,7 +97,54 @@ def predict_raw(y, sr, model, scaler):
             prob = torch.softmax(logits[0], dim=0).cpu().numpy()
     return prob
 
-def run_analysis(num_samples=16):
+def compute_fixed_importance(y, sr, model, scaler, pred_idx, prob_orig,
+                             window_sec=0.5, stride_sec=0.1, inference_batch_size=4):
+    """Run the existing SPASHTA perturbation once, independently of threshold."""
+    full_spec = extract_spectrogram_features(y, sr)
+    stride = int(stride_sec * sr)
+    win = int(window_sec * sr)
+    hop_length = 128
+    if DEVICE.type == "cuda":
+        torch.cuda.synchronize()
+    started = time.perf_counter()
+    features_batch = []
+    for start in range(0, len(y), stride):
+        end = min(start + win, len(y))
+        masked = full_spec.copy()
+        masked[:, :, start // hop_length:end // hop_length] = 0.0
+        features_batch.append(scaler.transform(masked))
+    # Eval-mode predictions are independent across recordings/windows. Small
+    # batches avoid holding all SE-ResNet intermediate activations in memory.
+    probabilities = []
+    with torch.no_grad(), torch.amp.autocast("cuda", enabled=DEVICE.type == "cuda"):
+        for offset in range(0, len(features_batch), inference_batch_size):
+            x = torch.tensor(np.array(features_batch[offset:offset + inference_batch_size]),
+                             dtype=torch.float32).to(DEVICE)
+            logits, _ = model(x)
+            probabilities.append(torch.softmax(logits, dim=1).cpu().numpy())
+    probabilities = np.concatenate(probabilities)
+    runtime = time.perf_counter() - started
+    return prob_orig[pred_idx] - probabilities[:, pred_idx], runtime
+
+
+def selection_steps(importance, threshold_ratio):
+    """Describe the existing reconstruction rule, including its fallback."""
+    if not 0 <= threshold_ratio <= 1:
+        raise ValueError("Threshold ratio must be between zero and one.")
+    # Existing reconstruction returns all audio when no score is positive.
+    if len(importance) == 0 or np.max(importance) <= 0:
+        return np.ones_like(importance, dtype=bool)
+    return importance >= threshold_ratio * np.max(importance)
+
+
+def run_analysis(num_samples=16, window_sec=0.5, stride_sec=0.1):
+    if window_sec <= 0 or stride_sec <= 0:
+        raise ValueError("Window and stride must be positive.")
+    os.makedirs("results", exist_ok=True)
+    os.makedirs("plots", exist_ok=True)
+    torch.set_num_threads(4)
+    torch.manual_seed(42)
+    np.random.seed(42)
     # Load assets
     if not os.path.exists(MODEL_PATH) or not os.path.exists(ENCODER_PATH) or not os.path.exists(SCALER_PATH):
         raise FileNotFoundError("Trained SE-ResNet model assets are missing! Please train the model first.")
@@ -136,6 +188,8 @@ def run_analysis(num_samples=16):
     # Store aggregated results per threshold
     results_by_thresh = {t: {"gain": [], "drop": [], "runtime": [], "selected_frames": [], "pct_retained": []} for t in thresholds}
 
+    per_sample = []
+    attribution_maps = {}
     # Evaluate each file
     for idx, fpath in enumerate(sampled_files):
         print(f"  [{idx+1}/{len(sampled_files)}] Processing {os.path.basename(fpath)}...")
@@ -156,56 +210,24 @@ def run_analysis(num_samples=16):
             # Baseline Prediction
             prob_orig = predict_raw(y, sr, model, scaler)
             pred_idx = np.argmax(prob_orig)
+            print("    Baseline ready; computing fixed attribution map...", flush=True)
 
-            # Pre-extract spectrogram for explanation to optimize perturbation loop
-            y_proc = y
-            
-            full_spec = extract_spectrogram_features(y_proc, sr)
-            stride = int(0.1 * sr)
-            hop_length = 128
-
-            # Run analysis for each threshold
+            importance, runtime = compute_fixed_importance(
+                y, sr, model, scaler, pred_idx, prob_orig, window_sec, stride_sec
+            )
+            attribution_maps[f"sample_{idx:02d}"] = importance
+            print("    Fixed map ready; evaluating five thresholds...", flush=True)
+            prob_empty = predict_raw(np.zeros_like(y), sr, model, scaler)
+            previous_selection = np.ones_like(importance, dtype=bool)
+            sample_rows = []
+            # Apply every threshold to exactly the same importance map.
             for t in thresholds:
-                # ── START TIMING PERTURBATION LOOP ──
-                # This measures the entire perturbation loop (masking + batch prediction) for ratio t
-                t_start = time.perf_counter()
-                
-                win = int(t * sr) # window duration scales with threshold ratio
-                features_batch = []
-                
-                # Loop generating masks
-                for start in range(0, len(y_proc), stride):
-                    end = min(start + win, len(y_proc))
-                    sf_idx = int(start // hop_length)
-                    ef_idx = int(end // hop_length)
-                    
-                    masked = full_spec.copy()
-                    masked[:, :, sf_idx:ef_idx] = 0.0
-                    
-                    masked_sc = scaler.transform(masked)
-                    features_batch.append(masked_sc)
-                    
-                X_batch = np.array(features_batch)
-                X_t = torch.tensor(X_batch, dtype=torch.float32).to(DEVICE)
-                
-                with torch.no_grad():
-                    with torch.cuda.amp.autocast(enabled=(DEVICE.type == "cuda")):
-                        logits, _ = model(X_t)
-                        probs_masked = torch.softmax(logits, dim=1).cpu().numpy()
-                
-                t_end = time.perf_counter()
-                runtime = t_end - t_start
-                # ── END TIMING PERTURBATION LOOP ──
-
-                # Compute Saliency
-                importance = np.array([prob_orig[pred_idx] - pm[pred_idx] for pm in probs_masked])
-                max_imp = np.max(importance)
-                
-                # Metrics computation
-                thresh_val = t * max_imp
-                selected_steps = (importance >= thresh_val).astype(float) if max_imp > 0 else np.zeros_like(importance)
+                selected_steps = selection_steps(importance, t)
+                if np.any(selected_steps & ~previous_selection):
+                    raise AssertionError("Increasing threshold added selected regions.")
+                previous_selection = selected_steps
                 n_selected = int(np.sum(selected_steps))
-                pct_retained = (n_selected / len(importance)) * 100 if len(importance) > 0 else 0.0
+                pct_retained = n_selected / len(importance) * 100
 
                 # Compute Drop (Delete Saliency)
                 y_delete = reconstruct_audio_inverse(y, importance, sr, threshold_ratio=t)
@@ -216,20 +238,32 @@ def run_analysis(num_samples=16):
                 y_retain = reconstruct_audio(y, importance, sr, threshold_ratio=t)
                 prob_retain = predict_raw(y_retain, sr, model, scaler)
                 
-                # Compute Empty Baseline (all-zero audio)
-                y_empty = np.zeros_like(y)
-                prob_empty = predict_raw(y_empty, sr, model, scaler)
                 gain = prob_retain[pred_idx] - prob_empty[pred_idx]
 
-                # Store metrics
-                results_by_thresh[t]["gain"].append(gain)
-                results_by_thresh[t]["drop"].append(drop)
-                results_by_thresh[t]["runtime"].append(runtime)
-                results_by_thresh[t]["selected_frames"].append(n_selected)
-                results_by_thresh[t]["pct_retained"].append(pct_retained)
-
+                sample_rows.append({
+                    "sample_id": f"sample_{idx:02d}", "file": fpath,
+                    "threshold": t, "predicted_class": str(encoder.classes_[pred_idx]),
+                    "original_probability": float(prob_orig[pred_idx]),
+                    "empty_probability": float(prob_empty[pred_idx]),
+                    "retained_probability": float(prob_retain[pred_idx]),
+                    "deleted_probability": float(prob_delete[pred_idx]),
+                    "gain": float(gain), "drop": float(drop),
+                    "attribution_runtime_s": runtime,
+                    "window_count": len(importance), "selected_bins": n_selected,
+                    "retained_bins_pct": pct_retained,
+                    "no_positive_importance": bool(np.max(importance) <= 0),
+                })
+            # Commit a recording only after every threshold succeeds.
+            per_sample.extend(sample_rows)
+            for row in sample_rows:
+                values = results_by_thresh[row["threshold"]]
+                for key, source in [("gain", "gain"), ("drop", "drop"),
+                                    ("runtime", "attribution_runtime_s"),
+                                    ("selected_frames", "selected_bins"),
+                                    ("pct_retained", "retained_bins_pct")]:
+                    values[key].append(row[source])
         except Exception as e:
-            print(f"  [ERROR] Processing failed for {os.path.basename(fpath)}: {e}")
+            raise RuntimeError(f"Threshold analysis failed for {fpath}; results not replaced.") from e
 
     # Compute Averages
     final_summary = []
@@ -244,6 +278,37 @@ def run_analysis(num_samples=16):
         }
         final_summary.append(summary)
 
+    if not per_sample:
+        raise RuntimeError("No recordings were evaluated.")
+    if any(final_summary[i + 1]["avg_retained"] > final_summary[i]["avg_retained"] + 1e-9
+           for i in range(len(final_summary) - 1)):
+        raise AssertionError("Mean retention must be non-increasing.")
+    with open("results/threshold_per_sample.csv", "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(per_sample[0]))
+        writer.writeheader()
+        writer.writerows(per_sample)
+    np.savez_compressed("results/threshold_attributions.npz", **attribution_maps)
+    metadata = {
+        "created_at": datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(),
+        "model": "SE-ResNet-BiGRU-Attention", "device": str(DEVICE),
+        "torch_version": torch.__version__, "numpy_version": np.__version__,
+        "seed": 42, "window_sec": window_sec, "stride_sec": stride_sec,
+        "perturbation_inference_batch_size": 4,
+        "duration_sec": 4, "sample_rate": 16000, "thresholds": thresholds,
+        "recordings": len(sampled_files), "sampled_files": sampled_files,
+        "selection_rule": "importance >= threshold_ratio * max(importance)",
+        "nonpositive_fallback": "retain all audio, delete all audio (existing reconstruction behavior)",
+        "gain_definition": "P(retained) - P(empty)",
+        "drop_definition": "P(original) - P(deleted)",
+        "retention_definition": "selected 0.1-second bins / all bins, before smoothing, including padding",
+        "runtime_definition": "shared attribution time: masking, scaling, transfer, batched inference; excludes feature extraction and reconstruction",
+        "sampling": "existing seed-42 class-balanced sample from complete dataset; not a held-out evaluation",
+        "hashes": {name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
+                   for name in [__file__, MODEL_PATH, SCALER_PATH, ENCODER_PATH]},
+        "audio_hashes": {name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
+                         for name in sampled_files},
+    }
+    Path("results/threshold_run_metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     # Save to CSV
     csv_path = "results/threshold_results.csv"
     with open(csv_path, "w", newline="") as f:
@@ -283,7 +348,7 @@ def run_analysis(num_samples=16):
     # 3. Threshold vs Runtime
     plt.figure(figsize=(6, 4))
     plt.plot(t_vals, [s["avg_runtime"] for s in final_summary], marker='^', color='royalblue', lw=2)
-    plt.title("Threshold Ratio vs Average Explanation Runtime")
+    plt.title("Shared Fixed-Window Attribution Runtime")
     plt.xlabel("Threshold Ratio")
     plt.ylabel("Runtime (seconds)")
     plt.grid(True, linestyle="--", alpha=0.6)
@@ -293,9 +358,20 @@ def run_analysis(num_samples=16):
     
     print("[OK] Generated line plots in plots/: 'threshold_vs_gain.png', 'threshold_vs_drop.png', 'threshold_vs_runtime.png'.")
 
-    # Output Paper-Ready Table
+    plt.figure(figsize=(6, 4))
+    plt.plot(t_vals, [s["avg_retained"] for s in final_summary], marker="o", color="teal")
+    plt.xlabel("Threshold ratio")
+    plt.ylabel("Selected temporal bins (%)")
+    plt.title("Threshold Sensitivity with Fixed 0.5-second Window")
+    plt.ylim(0, 105)
+    plt.grid(True, alpha=0.3)
+    plt.tight_layout()
+    plt.savefig("plots/threshold_vs_retention.png", dpi=150)
+    plt.close()
+
+    # Output experiment table
     print("\n" + "=" * 80)
-    print("  SPASHTA Threshold Sensitivity Analysis — Paper-Ready Table")
+    print("  SPASHTA Fixed-Window Threshold Sensitivity Analysis — Paper-Ready Table")
     print("=" * 80)
     print("| Threshold | Average Gain | Average Drop | Runtime (s) | Selected Frames | Audio Retained (%) |")
     print("| :---: | :---: | :---: | :---: | :---: | :---: |")
